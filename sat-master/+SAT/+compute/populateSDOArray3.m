@@ -365,8 +365,8 @@ for m = 1:N_XT_CHANNELS
 
             %// Necessary for large numbers of shuffles/State; 
             % take original calculation of statistics (for compatibility)
-            % Try to reduce statistics to something which can be estimated
-            % using parametric stats; 
+            % Try to reduce statistic strucutre size to something which can
+            % be estimated using parametric stats; 
             % __ Need to feed in data; here
             sdo(m).bkgrndJointSDO   = bkgdJointSDO; 
             sdo(m).bkgrndSDO        = bkgdDeltaSDO; 
