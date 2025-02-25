@@ -32,8 +32,9 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
         %sensor              = []; 
         %fs                  double {mustBeNonnegative} = 0
         %dataField           = []; 
+        
     properties
-        trTimeLen           = []; 
+        trTimeLen           = [];
         dataSource          = []; 
         % __ Ranging / Discretization Vars; 
         channelAmpMax       = []; %holder for [ch x tr] dynamic max amplitude
@@ -67,13 +68,14 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 N_CHANNELS  {mustBeInteger} = 0; 
             end
             S = dataCell.constructors.getXtDataHolder(N_TRIALS, N_CHANNELS); 
-            obj.weightMatrix = eye(N_CHANNELS); 
-            obj.data        = S(1,:); 
-            obj.metadata    = S(2,:); 
-            obj.nTrials     = N_TRIALS; 
-            obj.nChannels   = N_CHANNELS; 
-            obj.channelAmpMax = zeros(N_CHANNELS, N_TRIALS); 
-            obj.channelAmpMin = zeros(N_CHANNELS, N_TRIALS); 
+            obj.weightMatrix    = eye(N_CHANNELS); 
+            obj.data            = S(1,:); 
+            obj.metadata        = S(2,:); 
+            obj.nTrials         = N_TRIALS; 
+            obj.nChannels       = N_CHANNELS; 
+            obj.channelAmpMax   = zeros(N_CHANNELS, N_TRIALS); 
+            obj.channelAmpMin   = zeros(N_CHANNELS, N_TRIALS); 
+            obj.trTimeLen       = zeros(1, N_TRIALS); 
         end
         %% __ Populate/Import
         function obj = import(obj,dataHolder, FIELDNAME)
@@ -206,15 +208,6 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             xtData = getTensor(obj); 
             xtData2 = xtData; 
             for tr = 1:obj.nTrials 
-                %{
-                for m = 1:obj.nChannels
-                    % __ callAFilter 
-                    %// callAFilter filters on [1xN] Doubles OR [NxM]
-                    xt  = squeeze(xtData(m,:,tr)); 
-                    fxt = callAfilter(xt, FILTERTYPE, obj.fs,  'nPoints', N_POINTS, 'auxVar', F_VAR); 
-                    xtData2(m,:,tr) = fxt; 
-                end
-                %}
                 % --> upgraded callAfilter
                 xt = squeeze(xtData(:,:,tr)); 
                 fxt = callAfilter(xt,FILTERTYPE, obj.fs, 'nPoints', N_POINTS, 'auxVar', F_VAR); 
@@ -375,6 +368,7 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
 
         end
 
+        %{
         function obj = applyWeightVectorTransform(obj, W, level)
             % // DEPRECIATED NOMECLATURE
             arguments
@@ -387,6 +381,7 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             obj = applyLinearTranform(obj, W, level); 
 
         end
+        %}
         
         %% Auxillary Operation
         function obj = importTensor(obj, ten, vars)
@@ -505,6 +500,26 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             obj.channelAmpMin = obj.channelAmpMin(useChannels, useTrials); 
         end
 
+        function [obj] = combine(obj, dcList) %varargin)
+            arguments
+                obj
+                dcList % i.e. a [bracked] list 
+            end
+
+            % Pump to static; 
+            xtdcCells = cell(1, length(dcList)+1); 
+            xtdcCells{1} = obj; 
+            for c = 1:length(dcList)
+                xtdcCells{c+1} = dcList(c); 
+            end
+
+            out = xtDataCell.combineXtDataCells(xtdcCells);
+            
+            names = fieldnames(out); 
+            names = setdiff(names, 'dataSource'); %exclusion; 
+            obj.copyProperties(out, names);  % force override for some reason
+        end
+
         % __ Extract data from 'data' using indexed positions. 
         function values = getValuesAtIndices(obj, indices, vars)
             arguments
@@ -540,13 +555,13 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             values = cell(N_USE_XT_CH, N_USE_TRIALS);
             for tri = 1:N_USE_TRIALS
                 tr = vars.useTrials(tri); 
-                if isempty(indices{tr})
+                if isempty(indices{tri})
                     continue
                 end
                 for chi = 1:N_USE_XT_CH
                     ch = vars.useChannels(chi); 
                     % __ Iterative Lookup
-                    values{chi,tri} = obj.data{1,tr}(ch).(vars.dataField)(indices{tr}); 
+                    values{chi,tri} = obj.data{1,tr}(ch).(vars.dataField)(indices{tri}); 
                     if (size(indices{tri},1) >1) && (size(values{chi,tri},1) == 1)
                         % deal with transposed columns
                         values{chi,tri} = values{chi,tri}'; 
@@ -690,6 +705,20 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             axis([-inf, inf,xMin, xMax]); 
             ylabel(strcat("Channel Offset = ", num2str(offset))); 
             title("Co-Plotted X(t) Data")
+        end
+        % ___ Implementation of the 'combine' function; 
+        % For sanity, we will pass in a {1, nDataCells} cell rather than
+        % maintain varargin; 
+        function [dcCombine] = combineXtDataCells(dataCellCell)
+            nDC = length(dataCellCell); 
+            for c = 1:nDC
+                if ~isa(dataCellCell{c}, 'xtDataCell')
+                    disp("Error: Unlike DataCells provided")
+                    dcCombine = []; 
+                    return
+                end
+            end
+            dcCombine = dataCell.manipulate.combineDataCells(dataCellCell); 
         end
 
     end
