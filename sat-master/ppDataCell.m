@@ -1,4 +1,4 @@
-%% ppDataCell
+%% ppDataCell (OOP) -- V2
 % OOP-based class for handling of point-process datatypes. Designed for use
 % within the SDO Analysis Toolkit. 
 
@@ -26,35 +26,52 @@
 %__________________________________________
 
 
-classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & dataCell.dependencies.primaryData
-        %% 'Inherited Properties'
-        % data
-        % metadata
-        % dataField
-        % nTrials
-        % nChannels
-        % sensor
-        % fs; 
-        % 
+classdef ppDataCell < handle & matlab.mixin.Copyable %& dataCellSuperClass & dataCell.dependencies.primaryData
     properties
+        data        dataCell.primaryData
+        shuffler    dataCell.shuffler
         %// List of values; 
-        trTimeLen   = []; 
-        dataSource  char = []; 
-        % __ 
-        nTrialEvents = 0; %counter for spikes/trial
-
+        
         % __ Shuffling Parameters; 
-        nShuffles   {mustBeInteger} = 1000; 
-        shuffMethod char    {mustBeMember(shuffMethod, {'isi', 'cif'})} = 'isi'; 
-        shuffTau    double  = 0.2; 
-        shuffCIF    char    {mustBeMember(shuffCIF, {'sg', '-hg', 'expd', 'tb'})} = '-hg'; 
     end
     properties (Dependent)
         shuffledSpikes 
+        % // These are piped from composed classes; 
+        nTrialEvents 
+        nChannels
+        nTrials
+        sensor
     end
     %
     methods
         %% Dependencies
+         % Wrapper pipe
+        %-------------------------------
+        function nTrials = get.nTrials(obj)
+            nTrials = obj.data.nTrials; 
+        end
+        %-------------------------------
+        function nChannels = get.nChannels(obj)
+            nChannels = obj.data.nChannels; 
+        end
+        %-----------------------------
+        function sensor = get.sensor(obj)
+            sensor = obj.data.sensor; 
+        end
+        %-----------------------------
+        function nTrialEvents = get.nTrialEvents(obj)
+            if ~obj.data.sampledData
+                nTrialEvents = 0; 
+                return
+            end
+           nTrialEvents = zeros(obj.nChannels, obj.nTrials); 
+           for tr =1:obj.nTrials
+               for ch = 1:obj.nChannels
+                   nTrialEvents(ch,tr) = obj.data.data{1,tr}(ch).nEvents; 
+               end
+           end
+        end        
+        %-------------------------------
         function LI = get.shuffledSpikes(obj)
             if ~obj.sampledData
                 LI = false;
@@ -85,96 +102,25 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 N_TRIALS    {mustBeInteger} = 0; 
                 N_CHANNELS  {mustBeInteger} = 0; 
             end
-            S = dataCell.constructors.getPpDataHolder(N_TRIALS, N_CHANNELS); 
-            obj.data        = S(1,:); 
-            obj.metadata    = S(2,:); 
-            obj.nTrials     = N_TRIALS; 
-            obj.nChannels   = N_CHANNELS; 
-            obj.trTimeLen   = zeros(1, N_CHANNELS); 
+            obj.data        = dataCell.primaryData('ppData', N_TRIALS, N_CHANNELS); 
         end
 
         %% Operation Methods 
         function obj = import(obj,dataHolder)
-            %// Generic Input from the point-process type datasets; 
-            % --> Theoretically, we could use whatever type of
-            % spike/wavelet type extraction... 
-
-            % --> Temporarily get this from 
-            if isfield(dataHolder{1,1}, 'sensor')
-                nameField = 'sensor'; 
-            else
-                %// depreciated legacy name
-                nameField = 'electrode';   
+            arguments
+                obj
+                dataHolder
             end
-
-            [~, obj.nTrials] = size(dataHolder); 
-            obj.nChannels   = length(dataHolder{1,1}); 
-            if size(dataHolder, 1) > 1
-                obj.metadata    = dataHolder(2,:); 
-            end
-            % -->> TODO: We will need to pass a validation here; 
-            obj.sensor      = {dataHolder{1,1}.(nameField)}; 
-            obj.fs          = dataHolder{1,1}.fs;    
-            obj.dataField   = 'times'; %temporary
-            obj.dataSource  = inputname(2); 
-            obj.trTimeLen   = zeros(1,obj.nTrials); 
-            
-            obj.nTrialEvents = zeros(obj.nChannels, obj.nTrials); 
-            
-            obj.data = dataCell.constructors.getPpDataHolder(obj.nTrials, obj.nChannels); 
-            %obj.data = SAT.ppDataHolder_new(obj.nTrials, obj.nChannels);
-          
-            %// Grab elements from the existing 'spikeTimeCell'; 
-            for tr = 1:obj.nTrials
-                for ch = 1:obj.nChannels
-                    obj.data{1,tr}(ch).sensor           = dataHolder{1,tr}(ch).(nameField); 
-                    obj.data{1,tr}(ch).fs               = obj.fs; 
-                    try
-                        obj.data{1,tr}(ch).(obj.dataField)  = dataHolder{1,tr}(ch).times; 
-                
-                        if isempty(dataHolder{1,tr}(ch).nEvents) && ~(isempty(dataHolder{1,tr}(ch).times))
-                            obj.data{1,tr}(ch).nEvents          = length(obj.data{1,tr}(ch).(obj.dataField)); 
-                        else
-                            obj.data{1,tr}(ch).nEvents          = dataHolder{1,tr}(ch).nEvents; 
-                        end
-                        obj.data{1,tr}(ch).envelope         = dataHolder{1,tr}(ch).envelope; 
-                    catch
-                        %// depreciated naming
-                        obj.data{1,tr}(ch).(obj.dataField)  = dataHolder{1,tr}(ch).time; 
-                        obj.data{1,tr}(ch).nEvents          = dataHolder{1,tr}(ch).counts; 
-                        try
-                            obj.data{1,tr}(ch).envelope         = dataHolder{1,tr}(ch).waves;
-                        catch
-                            obj.data{1,tr}(ch).envelope     = 1; 
-                        end
-                    end
-                    obj.nTrialEvents(ch,tr) = obj.data{1,tr}(ch).nEvents; 
-                end
-                % __ Metadata (copy)
-                try
-                    obj.data{2,tr} = dataHolder{2,tr}; 
-                catch
-                    obj.data{2,tr} = {}; 
-                end
-            end
-            % __ >> Trialwise Max value = trMaxTime
-            %// We can use a separate method to set the max times... 
-            for tr = 1:obj.nTrials
-                for ch = 1:obj.nChannels
-                    if isempty(obj.data{1,tr}(ch).(obj.dataField))
-                        continue 
-                    end
-                    if max(obj.data{1,tr}(ch).(obj.dataField)) >  obj.trTimeLen(tr)
-                        obj.trTimeLen(tr) = max(obj.data{1,tr}(ch).(obj.dataField)); 
-                    end
-                end
-            end
-            obj.validateData; 
+            obj.data.import(dataHolder, inputname(2)); 
+            obj.data.dataField = 'times'; 
+            obj.data.dataType = 'ppData'; 
+            obj.data.validateData; 
         end
 
         % Added 8.29.2024
+        % Concatenate and flatten multiple trials; 
         function obj = concat(obj, useTrials)
-            % Concatenate and flatten multiple trials; 
+           
             arguments
                 obj
                 useTrials = 1:obj.nTrials;
@@ -182,13 +128,10 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             obj = dataCell.manipulate.concatenateTrials(obj, useTrials); 
         end
 
-
         function obj = subsample(obj, useTrials, useChannels)
             arguments
                 obj
                 % __ Default to empty to allow for better parsing
-                %useTrials   = 1:obj.nTrials
-                %useChannels = 1:obj.nChannels
                 useTrials = []; 
                 useChannels = []; 
             end
@@ -198,36 +141,40 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             if isempty(useChannels)
                 useChannels = 1:obj.nChannels; 
             end
-
+            obj.data.subsample(useTrials, useChannels); 
             %// added concrete implementation for extra fields
-            ppdc = subsample@dataCellSuperClass(obj, useTrials, useChannels); 
-            ppdc.nTrialEvents = obj.nTrialEvents(useChannels, useTrials); 
-            obj = ppdc;
         end
-
-
-
-        function [obj] = combine(obj, dcList) %varargin)
+        %---------------------------------%
+        function [obj] = hcat(obj, dcList)
             arguments
                 obj
-                dcList % i.e. a [bracked] list 
+                dcList
             end
-
-            % Pump to static; 
-            ppdcCells = cell(1, length(dcList)+1); 
-            ppdcCells{1} = obj; 
-            for c = 1:length(dcList)
-                ppdcCells{c+1} = dcList(c); 
+            if ismember(class(dcList), 'ppDataCell')
+                dcList = {dcList}; 
             end
-
-            out = ppDataCell.combinePpDataCells(ppdcCells);
-            
-            names = fieldnames(out); 
-            names = setdiff(names, 'dataSource'); %exclusion; 
-            obj.copyProperties(out, names);  % force override for some reason
+             for c = 1:length(dcList)
+                dc = dcList{c}; 
+                obj.data.hcat(dc.data); 
+             end
         end
-        
+        %----------------------------------%
+        function [obj] = vcat(obj, dcList)
+            arguments
+                obj
+                dcList
+            end
+            if ismember(class(dcList), 'ppDataCell')
+                dcList = {dcList}; 
+            end
+            for c = 1:length(dcList)
+                dc = dcList{c}; 
+                obj.data.vcat(dc.data); 
+            end
+        end
+        %-----------------------------------%
         % Used for thresholding imperfect data; 
+        % --> Not really statistically valid though. 
         function obj = setMinimumISI(obj, minISI)
             arguments
                 obj 
@@ -289,42 +236,14 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 useTrials   {mustBeNumeric} = 1:obj.nTrials; 
                 useChannels {mustBeNumeric} = 1:obj.nChannels; 
             end           
-
-            N_USE_CHANNELS  = length(useChannels); 
-            N_USE_TRIALS    = length(useTrials);  
-            
-            tempCatCell = cell(N_USE_CHANNELS, N_USE_TRIALS); 
-            tsOffset_cs = [0 cumsum(obj.trTimeLen(useTrials))]; 
-            for ti = 1:N_USE_TRIALS
-                tr = useTrials(ti);                 
-                for chi = 1:N_USE_CHANNELS
-                    ch = useChannels(chi);                 
-                    ts = obj.data{1,tr}(ch).(obj.dataField); 
-                    tempCatCell{chi,ti} = ts + tsOffset_cs(ti); 
-                end
-            end
-            
-            if N_USE_TRIALS == 1
-                catTimes = tempCatCell; 
-            else
-                try 
-                    % [1 x N] Vector
-                    catTimes = cellhcat(tempCatCell); 
-                catch
-                    % [N x 1] Vector
-                    catTimes = cellvcat(tempCatCell'); 
-                end
-                if N_USE_CHANNELS == 1
-                    catTimes = {catTimes}; 
-                end
-            end
+            % Call from primaryData
+            catTimes = obj.data.getData(useTrials, useChannels, ...
+                'dataField', 'times', 'trialwise', 0, 'channelwise', 1, ...
+                'mergeMethod', 'time'); 
         end
-        
-        %// convert event times into positional indices of set sampleHz
       
         function idxArr = getRasterIndices(obj, SAMPLE_HZ, useTrials, useChannels, vars)
             % Return an {N_CHANNELS x N_TRIALS} cell of indices
-            %
             arguments
                 obj
                 SAMPLE_HZ   {mustBeNumeric} = obj.fs;  
@@ -347,7 +266,8 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             end
         end
 
-
+        % This should be implemented as part of the shuffler methods.
+        % --> pxt drawer
         function [idx0_Cell, idx1_Cell] = getPerieventIndices(obj, useTrials, useChannels, vars)
             arguments
                 obj
@@ -455,7 +375,7 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                     timeArr = trTimeLen; 
                 end
             end
-            obj.trTimeLen = timeArr; 
+            obj.data.trTimeLen = timeArr; 
         end
         %_______
         function obj = shuffle(obj, useChannels, N_SHUFFLES, SHUFF_METHOD) 
@@ -465,6 +385,10 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 N_SHUFFLES  {mustBeInteger} = obj.nShuffles;  
                 SHUFF_METHOD char = obj.shuffMethod; 
             end
+            
+            %TODO: Pull this from the shuffler subclass
+            
+            %{
             N_USE_CH = length(useChannels); 
             % ___ TRIALWISE SHUFFLE RESAMPLER
             for chi = 1:N_USE_CH
@@ -486,9 +410,11 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                     obj.data{1,tr}(ch).shuffle = shuff; 
                 end
             end
+            %}
             %______ 
         end
         %% 
+        %{
         function obj = merge(obj, ppdc)
             arguments
                  obj
@@ -524,12 +450,11 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             obj.sensor      = [obj.sensor, ppdc.sensor]; 
             obj.nChannels   = obj.nChannels + ppdc.nChannels;  
         end
-
+        %}
         %% Extraction Methods 
 
         %// Extract subsets of the dataCell containing points within a given range.  
         function timeStamps = getBinnedTimestamps(obj, tStart, tStop, useChannels, useTrials)
-            % tStart, tStop, useChannels, useTrials 
             arguments
                 obj
                 tStart      = -inf
@@ -576,16 +501,23 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 vars.rateCode = 0; 
             end
             xtDC = xtDataCell();
+            xtDC.data = obj.data(); 
+            
             %// Copy-Over Primary data; 
             %___
+            %{
             xtDC.data       = obj.data; 
             xtDC.metadata   = obj.metadata; 
             xtDC.nTrials    = obj.nTrials; 
             xtDC.nChannels  = obj.nChannels; 
             xtDC.sensor     = obj.sensor; 
-            xtDC.fs         = SAMPLE_HZ; 
             xtDC.trTimeLen  = obj.trTimeLen; 
-            xtDC.dataField  = 'envelope'; %obj.dataField; 
+            %}
+            
+            % Need an independent 'set' method to overrride get methods.
+            
+            xtDC.data.fs         = SAMPLE_HZ; 
+            xtDC.data.dataField  = 'envelope'; %obj.dataField; 
             %____
             binXtCell = getBinaryImpulses(obj, SAMPLE_HZ, 'rateCode', vars.rateCode); %, useTrials, useChannels)
             S = dataCell.constructors.getXtDataHolder(xtDC.nTrials, xtDC.nChannels); 
@@ -649,9 +581,9 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 line([0, T_MAX], [1-chi, 1-chi], 'Color', 'k')
             end
             
-            for ti = 1:N_TRIALS
-                line([timeOffVect(ti) timeOffVect(ti)], [0+0.5 1-chi-0.5], 'Color', 'k', 'lineStyle', '--'); 
-                text(offsets(ti), -N_USE_CHANNELS+0.5, strcat("Trial#", num2str(useTrials(ti)))); 
+            for tr = 1:N_TRIALS
+                line([timeOffVect(tr) timeOffVect(tr)], [0+0.5 1-chi-0.5], 'Color', 'k', 'lineStyle', '--'); 
+                text(offsets(tr), -N_USE_CHANNELS+0.5, strcat("Trial#", num2str(useTrials(tr)))); 
             end
             hold off 
             yticks(-N_USE_CHANNELS+1:0); 
@@ -695,51 +627,6 @@ classdef ppDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             plotSpikes(obj, useTrials, useRows, PLOT_ALL); 
             plotWaves( obj, useTrials, useRows, PLOT_ALL); 
         end
-        %% UTILITIES; 
-        %___ validate dataFormats (Fix Alignment)
-        function validateData(obj)
-            if ~obj.sampledData
-                return; 
-            end
-            for tr = 1:obj.nTrials
-                for u =1:obj.nChannels
-                    % Horizontal Time row vectors; 
-                    % (Maybe one day we can flip this to cols...)
-                    if ~isempty(obj.data{1,tr}(u).times)
-                        [sz_y,sz_x] = size(obj.data{1,tr}(u).times);  
-                        if (sz_y > sz_x) && (sz_y > 1)
-                            obj.data{1,tr}(u).times = obj.data{1,tr}(u).times'; 
-                        end
-                    end
-                    % Horizontal Envelopes
-                    if ~isempty(obj.data{1,tr}(u).envelope)
-                        [sz_y,sz_x] = size(obj.data{1,tr}(u).envelope);
-                        if (sz_x == obj.data{1,tr}(u).nEvents) && ~(sz_x == sz_y)
-                            % This is set as col vects; 
-                            obj.data{1,tr}(u).envelope = obj.data{1,tr}(u).envelope'; 
-                        end
-                    else
-                        if obj.data{1,tr}(u).nEvents > 0
-                            %// Dummy with blank; 
-                            obj.data{1,tr}(u).envelope = ones(obj.data{1,tr}(u).nEvents, 2); 
-                        end
-                    end
-                    % --> Could insert validate shuffles; 
-                    if obj.shuffledSpikes 
-                        if obj.data{1,tr}(u).nEvents > 0
-                            [sz_y, sz_x] = size(obj.data{1,tr}(u).shuffle); 
-                            % Check that these are horizontal; 
-                            if ~(sz_x == obj.data{1,tr}(u).nEvents) && (sz_y > 1)
-                                obj.data{1,tr}(u).shuffle = obj.data{1,tr}(u).shuffle'; 
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        %___________________________________________
-
-
 
     end  
     methods (Static)

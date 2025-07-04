@@ -1,4 +1,4 @@
-%% xtDataCell Class (OOP)
+%% xtDataCell Class (OOP) - V2
 % Class for manipulating X(t) and interconverting. 
 % Designed for use within the SDO Analysis Toolkit
 
@@ -23,35 +23,26 @@
 %__________________________________________
 
 
-classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & dataCell.dependencies.primaryData
+classdef xtDataCell < handle & matlab.mixin.Copyable 
     %% 'Inherited Properties'
-        %data                = []; 
-        %metadata            = []; 
-        %nTrials             {mustBeInteger} = 0; 
-        %nChannels           {mustBeInteger} = 0; 
-        %sensor              = []; 
-        %fs                  double {mustBeNonnegative} = 0
-        %dataField           = []; 
-        
     properties
-        trTimeLen           = [];
-        dataSource          = []; 
-        % __ Ranging / Discretization Vars; 
-        channelAmpMax       = []; %holder for [ch x tr] dynamic max amplitude
-        channelAmpMin       = []; %holder for [ch x tr] dynamic min amplitude
-        mapMethod           char {mustBeMember(mapMethod, {'linear', 'log', 'linearsigned', 'logsigned'})} = 'log'; 
-        maxMode             char {mustBeMember(maxMode, {'pTrial','xTrialxSeg'})} = 'xTrialxSeg'; %reserved for eventual other methods
-        nBins               {mustBeInteger, mustBeNonnegative} = 20; 
-        %__ Descriptive
-        weightMatrix        = 0; %// for describing the relationship between components; 
-        nActivationsUsed    {mustBeInteger, mustBeNonnegative} = 0; 
-        decomposeMethod     char {mustBeMember(decomposeMethod, {'pca', 'ica'})} = 'pca';
+        data            dataCell.primaryData
+        stateMap        dataCell.stateMap
+        linearTransform dataCell.linearTransformer
     end
+    properties(Dependent)
+        % // These are piped from composed classes; 
+        nChannels
+        nTrials
+        sensor
+    end
+    
     properties (Hidden, Dependent)
         % // Internal Flags for Stability
         discretizedData
+        sampledData
     end
-
+        
     methods
         %% Dependent/Dynamic Properties; 
         function LI = get.discretizedData(obj)
@@ -60,22 +51,32 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 LI = true; 
             end
         end
+        % Wrapper pipe
+        function LI = get.sampledData(obj)
+            LI = obj.data.sampledData; 
+        end
+        %-------------------------------
+        function nTrials = get.nTrials(obj)
+            nTrials = obj.data.nTrials; 
+        end
+        %-------------------------------
+        function nChannels = get.nChannels(obj)
+            nChannels = obj.data.nChannels; 
+        end
+        %-----------------------------
+        function sensor = get.sensor(obj)
+            sensor = obj.data.sensor; 
+        end
 
         %% __ CONSTRUCTOR
         function obj = xtDataCell(N_TRIALS, N_CHANNELS)
             arguments
                 N_TRIALS    {mustBeInteger} = 0; 
                 N_CHANNELS  {mustBeInteger} = 0; 
-            end
-            S = dataCell.constructors.getXtDataHolder(N_TRIALS, N_CHANNELS); 
-            obj.weightMatrix    = eye(N_CHANNELS); 
-            obj.data            = S(1,:); 
-            obj.metadata        = S(2,:); 
-            obj.nTrials         = N_TRIALS; 
-            obj.nChannels       = N_CHANNELS; 
-            obj.channelAmpMax   = zeros(N_CHANNELS, N_TRIALS); 
-            obj.channelAmpMin   = zeros(N_CHANNELS, N_TRIALS); 
-            obj.trTimeLen       = zeros(1, N_TRIALS); 
+            end            
+            obj.data            = dataCell.primaryData('xtData',N_TRIALS, N_CHANNELS); 
+            obj.stateMap        = dataCell.stateMap(); 
+            obj.linearTransform = dataCell.linearTransformer(N_CHANNELS); 
         end
         %% __ Populate/Import
         function obj = import(obj,dataHolder, FIELDNAME)
@@ -84,39 +85,13 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 dataHolder
                 FIELDNAME = 'envelope'; 
             end
-
-            %// Grab from the standard 'xtDataCell' cell-struct struct;
-            [~, obj.nTrials] = size(dataHolder); 
-            
-            obj.nChannels   = length(dataHolder{1,1}); 
-            obj.data        = dataHolder(1,:); 
-            try
-                obj.metadata    = dataHolder(2,:);
-            catch
-                disp("WARNING! Metadata not imported"); 
-                obj.metadata    = cell(size(obj.data)); 
-            end
-            % -->> TODO: We will need to pass a validation here; 
-            try
-                obj.sensor   = {dataHolder{1,1}.sensor};
-            catch
-                %// (depreciated) legacy field
-                obj.sensor  = {dataHolder{1,1}.electrode}; 
-            end
-            obj.fs          = dataHolder{1,1}.fs; 
-            obj.dataField   = FIELDNAME; 
-            obj.dataSource  = inputname(2); 
-            obj.trTimeLen = zeros(1,obj.nTrials); 
-            for tr=1:obj.nTrials
-                if ~isempty(dataHolder{1,tr}(1).times)
-                    obj.trTimeLen(tr) = dataHolder{1,tr}(1).times(end); 
-                else
-                    obj.trTimeLen(tr) = 0; 
-                end
-                % __ 
-            end 
-            obj.setChannelRange; %reset ranges; 
-            obj.weightMatrix = eye(obj.nChannels); 
+            %
+            obj.data.import(dataHolder, inputname(2)); 
+            obj.data.dataType = 'xtData';
+            obj.data.dataField = FIELDNAME;
+            %
+            obj.stateMap.getChannelAmp(obj.data); 
+            obj.linearTransform = dataCell.linearTransformer(obj.data.nChannels); 
         end
         
         %% OPERATION METHODS
@@ -125,72 +100,28 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             arguments
                 obj
                 DESIRED_HZ double   = obj.fs; 
-                DATAFIELD char      = obj.dataField; 
+                DATAFIELD char      = obj.data.dataField; 
             end
-            if ~obj.sampledData 
-                disp("No Data sampled in xtDataCell"); 
-                return
-            end
-            %// Up/Down Sample the xtDC to a different Hz; 
-            for tr = 1:obj.nTrials
-                for ch = 1:obj.nChannels
-                    xt_in = obj.data{1,tr}(ch).(DATAFIELD); 
-                    xt_out = resampleXtToHz(xt_in, obj.fs, DESIRED_HZ); 
-                    % -- Writeout in place
-                   obj.data{1,tr}(ch).(DATAFIELD) = xt_out; 
-                   obj.data{1,tr}(ch).fs = DESIRED_HZ; 
-                end
-            end
-            obj.fs = DESIRED_HZ; 
+            obj.data.resample(DESIRED_HZ, DATAFIELD); 
         end
+        
         % __ DISCRETIZE (Prerequsite for Pxt-mapping)
         function obj = discretize(obj, vars)
             arguments
                 obj
-                vars.dataField = obj.dataField; 
+                vars.dataField = obj.data.dataField; 
                 vars.allowClipping = 1; 
             end
-
-           % __ >> Using the observed channel max/min apply a statemapping method;  
-           %// generate 'sigLevels', and apply this discretization schema
-           %to xtData
-            if ~obj.sampledData 
-                disp("No Data sampled in xtDataCell"); 
-                return
-            end           
-           for ch = 1:obj.nChannels
-               xtMaxArr = obj.channelAmpMax(ch,:); 
-               xtMinArr = obj.channelAmpMin(ch,:); 
-                
-               switch obj.maxMode
-                   case {'xTrialxSeg'}
-                       sigLv = pxTools.getXtSignalLevels(max(xtMaxArr), min(xtMinArr), obj.nBins, obj.mapMethod); 
-                       sigArr = repmat(sigLv, obj.nTrials,1); 
-                   case {'pTrial'}
-                       sigArr    = zeros(obj.nTrials, obj.nBins+1); 
-                       %sigArr   = zeros(obj.nBins+1, obj.nTrials);
-                       for tr = 1:obj.nTrials
-                           sigLv = pxTools.getXtSignalLevels(xtMaxArr(tr), xtMinArr(tr), obj.nBins, obj.mapMethod); 
-                           sigArr(tr,:) = sigLv; 
-                       end
-               end
-               if vars.allowClipping
-                   %// assign all points, no nans allowed. 
-                    sigArr(:,1)     = -inf; 
-                    sigArr(:,end)   = inf; 
-               end
-
-               % ____ Write-In
-               for tr = 1:obj.nTrials
-                    obj.data{1,tr}(ch).stateSignal  = discretize(obj.data{1,tr}(ch).(vars.dataField), sigArr(tr,:)); 
-                    obj.data{1,tr}(ch).signalLevels    = sigArr(tr,:);  
-               end
-           end
+            % Call to support classes; 
+            obj.stateMap.getChannelAmp(obj.data);
+            obj.stateMap.buildStateMap();
+            obj.data = obj.stateMap.discretizeSignal(obj.data, 'dataField', vars.dataField);
+            
         end
 
         % __ FILTER 
         % // Not preferred here (ideally  upstream), but allows JIT operations
-        function obj = filter(obj, FILTERTYPE, N_POINTS, F_VAR)
+        function obj = filter(obj, FILTERTYPE, N_POINTS, F_VAR,vars)
             arguments
                 obj
                 FILTERTYPE {mustBeMember(FILTERTYPE, {'notch', ...
@@ -200,7 +131,11 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                     'butter', 'emgButter'})}
                 N_POINTS
                 F_VAR = 1; %auxillary variable for ffilt
+                vars.datafield = 'raw'; % to filter
             end
+            
+            obj.data.filter(FILTERTYPE, N_POINTS, F_VAR, 'dataField', vars.datafield); 
+            %{
             if ~obj.sampledData 
                 disp("No Data sampled in xtDataCell"); 
                 return
@@ -214,9 +149,11 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 xtData2(:,:,tr) = fxt(:,1:size(xt,2)); 
             end
             obj.importTensor(xtData2); 
+            %}
         end
 
         % Added 8.29.2024
+        % -->> I should migrate this to vcat?
         function obj = concat(obj, useTrials)
             arguments
                 obj
@@ -229,7 +166,7 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
            %// Quick way to reset the 'envelope' field in the xtdc by
            %re-populating with the 'raw' field; 
            xt_raw = obj.getTensor(1:obj.nChannels,1:obj.nTrials, "DATAFIELD",'raw'); 
-           obj.importTensor(xt_raw); 
+           obj.data.importTensor(xt_raw); 
         end
 
         % __ BIT-WISE FUNCTION OPERATION (Between or within class)
@@ -278,94 +215,36 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             % __ Array Operation
             xtTenNet = bsxfun(functionHandle, xtTen1, xtTen2); 
             obj.importTensor(xtTenNet); 
-            obj.setChannelRange; 
+            obj.stateMapping.getChannelAmp; 
         end
         
         % __ explicit method for setting min/max channel amplitude.
         % Possibly temporary, as we don't know if it would make more sense
         % to make this dynamic or not
-        function obj = setChannelRange(obj)
-            maxV = zeros(obj.nChannels,obj.nTrials); 
-            minV = zeros(obj.nChannels,obj.nTrials); 
-            dataField = obj.dataField; 
-            for tr = 1:obj.nTrials
-                for ch = 1:obj.nChannels
-                    maxV(ch,tr) = max(obj.data{1,tr}(ch).(dataField)); 
-                    minV(ch,tr) = min(obj.data{1,tr}(ch).(dataField)); 
-                end
-            end
-            obj.channelAmpMax = maxV; 
-            obj.channelAmpMin = minV; 
-        end
-
+        %{
         function obj = setWeightMatrix(obj, METHOD)
             arguments
                 obj
-                METHOD char {mustBeMember(METHOD, {'ica', 'pca', 'max', 'std'})}= obj.decomposeMethod; 
+                METHOD char {mustBeMember(METHOD, {'ica', 'pca', 'max', 'std'})}= obj.linearTransform.decomposeMethod; 
             end
-            % The 'weight matrix' here is a left premultiplication matrix
-            % of form [Components] = [Weight]*[xtData], where xtData is a
-            % 'nChannels' by 'nObservations' array
-          
-            %nm_cell = cell(1, obj.nChannels); 
+            
             switch METHOD
-                % -- Temporary; ts-ICA has trialwise optimization -- 
                 case {'ica'}
-                    xtS = obj.data;
-                    xt = cellstructvcat(xtS, obj.dataField);
-                    %// Nan-pad here to fill size, as ts_ica ignores Nans
-                    %for calculation of WAS
-                    %xt = obj.getTensor(1:obj.nChannels, 1:obj.nTrials, 'CONFORM_METHOD','nanpad'); 
-                    [~, ~, ~, W, A, S, ~, ~] = ts_ica(xt, ...
-                        'decimate', 1, 'verbose', 1); 
-                    obj.weightMatrix = W*A*S; 
-                case {'pca', 'max'}
-                    xt = getTensor(obj); 
-                    xtArr = reshape(xt, obj.nChannels, [], 1); %2D; 
-                     [~, W] = iterativeVectorDecomposition(xtArr, METHOD); 
-                     obj.weightMatrix = W;
-
-                case {'std'}
-                    xt = getTensor(obj); 
-                    %W = zeros(obj.nChannels); 
-                    V1 = std(xt, [], 3); 
-                    V0 = mean(V1,2); 
-                    obj.weightMatrix = diag(1./V0); 
+                    xt = cellstructvcat(obj.data.data, obj.data.dataField); 
+                otherwise %{'pca, 'max', std'}
+                    xt = getTensor; 
             end
-            obj.nActivationsUsed = obj.nChannels; 
+            %
+            obj.linearTransform.calculateWeightMatrix(xt,METHOD); 
         end
-
-        function obj = applyLinearTranform(obj, W, level)
-            arguments
-                obj 
-                W = obj.weightMatrix; 
-                level {mustBeNumericOrLogical} = 1; 
-            end
+        %}
+        %{
+        function obj = applyLinearTranform(obj)
             % // uses the linear transformation matrix to apply a method
-
-
-            % __ Uses the weighting matrix to iteratively transform the envelope
-            % __ 'level' used to reset baseline for a PC/IC to 0; TODO
-            
-            % -- Use for-loop rather than tensor here to avoid padding; 
-            
-            for tr = 1:obj.nTrials
-                %// 2D Array; 
-                xtData = obj.getTensor(1:obj.nChannels, tr); 
-                compData = W*xtData; 
-                obj.importTensor(compData, "useChannels", 1:obj.nChannels, "useTrials", tr); 
-                % // Rename
-                for ch = 1:obj.nChannels
-                    obj.data{1,tr}(ch).sensor = strcat("Comp_", num2str(ch)); 
-                end
-            end
-            nm_cell = cell(1, obj.nChannels); 
-            for ch = 1:obj.nChannels
-                nm_cell{ch} = strcat('CA_', num2str(ch)); 
-            end
-            obj.sensor = nm_cell; 
+            obj.linearTransform.applyLinearTransform(obj.data); 
 
         end
+        %}
         %}
         
         %% Auxillary Operation
@@ -376,8 +255,8 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 ten double
                 vars.useChannels    {mustBeInteger} = 1:obj.nChannels; 
                 vars.useTrials      {mustBeInteger} = 1:obj.nTrials; 
-                vars.DATAFIELD      char = obj.dataField;
-                vars.CONFORM_METHOD char {mustBeMember(vars.CONFORM_METHOD, {'pad', 'nanpad', 'trim'})} = 'trim';                 
+                vars.datafield      char = obj.dataField;
+                vars.conform_method char {mustBeMember(vars.conform_method, {'pad', 'nanpad', 'trim'})} = 'trim';                 
             end
 
             if (obj.nChannels == 0) && (obj.nTrials == 0)
@@ -386,67 +265,14 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 vars.useTrials      = 1:obj.nTrials;
                 vars.useChannels    = 1:obj.nChannels; 
             end
-
-            N_USE_CH = length(vars.useChannels); 
-            N_USE_TR = length(vars.useTrials); 
-
-            trLenPt = ceil(obj.trTimeLen*obj.fs+1); 
-
-            N_TEN_DIM = ndims(ten); 
-            if N_TEN_DIM == 3
-                [N_TEN_CH, ~, N_TEN_TR] = size(ten); 
-            elseif N_TEN_DIM == 2
-                N_TEN_TR = 1; 
-                if N_USE_CH == 1
-                    %// Replace one channel across trials; 
-                    N_TEN_CH = N_USE_CH; 
-                    [sz_x,sz_y] = size(ten); 
-                    if sz_x == N_USE_TR
-                        ten = reshape(ten', 1, [], N_USE_TR); 
-                    elseif sz_y == N_USE_TR
-                        ten = reshape(ten, 1, [],N_USE_TR); 
-                    else
-                        error("Size of Input Tensor does not match expected parsing parameters"); 
-                    end
-                elseif N_USE_TR == 1
-                    N_TEN_TR = N_USE_TR; 
-                    [sz_x,sz_y] = size(ten); 
-                    if sz_x == N_USE_CH
-                        N_TEN_CH = sz_x; 
-                        ten = reshape(ten, N_USE_CH, [], 1); 
-                    elseif sz_y == N_USE_CH
-                        N_TEN_CH = sz_y; 
-                        ten = reshape(ten', N_USE_CH, [], 1); 
-                    else
-                        error("Size of Input Tensor does not match expected parsing parameters"); 
-                    end
-                end
-            else
-                error("Size of Input Tensor does not match expected parsing parameters"); 
-            end
-
-            for tri = 1:N_TEN_TR
-                tr = vars.useTrials(tri); 
-                for chi = 1:N_TEN_CH
-                    ch = vars.useChannels(chi); 
-                    if N_TEN_DIM > 2
-                        xt = squeeze(ten(ch,:,tr));
-                    else
-                        xt = ten(ch,:); 
-                    end
-                    xtLen = length(xt); 
-                    if xtLen > trLenPt(tr) 
-                        % ___ TRIM
-                        xtLen = trLenPt(tr); 
-                    elseif trLenPt(tr) < xtLen
-                        % __ PAD; 
-                        xt = [xt, zeros(1, trLenPt-xtLen)]; 
-                    end
-                    obj.data{1,tr}(ch).(obj.dataField) = xt(1:xtLen); 
-                    % -->> Regenerate min/max; 
-                end
-            end
-            obj.setChannelRange; 
+            % for now, just pass; 
+            obj.data  = obj.data.importTensor(ten, ...
+                'useChannels', vars.useChannels, ...
+                'useTrials', vars.useTrials, ...
+                'datafield', vars.datafield, ... 
+                'conform_method', vars.conform_method);
+            %
+            obj.stateMapping.getChannelAmp;     
         end
         
         %% DATA Extraction Methods
@@ -456,69 +282,56 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 obj
                 useChannels         double = 1:obj.nChannels; 
                 useTrials           double = 1:obj.nTrials; 
-                vars.DATAFIELD      char = obj.dataField;
-                vars.CONFORM_METHOD char {mustBeMember(vars.CONFORM_METHOD, {'pad', 'nanpad', 'trim'})} = 'pad'; 
+                vars.datafield      char = obj.data.dataField;
+                vars.conform_method char {mustBeMember(vars.conform_method, {'pad', 'nanpad', 'trim'})} = 'pad'; 
             end
-            if ~obj.sampledData 
-                disp("No Data sampled in xtDataCell"); 
-                ten = []; 
-                return
-            end    
-
-            ten = getTensor@dataCellSuperClass(obj, useChannels, useTrials, ...
-                'DATAFIELD', vars.DATAFIELD, 'CONFORM_METHOD', vars.CONFORM_METHOD); 
+            %
+            ten = obj.data.getTensor(obj, useChannels, useTrials, ...
+                'datafield', vars.datafield, 'conform_method', vars.conform_method); 
         end
 
         function obj = subsample(obj, useTrials, useChannels)
-            %// public implementation of superclass method
             arguments
                 obj
-                useTrials           double = 1:obj.nTrials; 
-                useChannels         double = 1:obj.nChannels; 
+                useTrials           double = 1:obj.data.nTrials; 
+                useChannels         double = 1:obj.data.nChannels; 
             end
-            if ~obj.sampledData 
+            if ~obj.data.sampledData 
                 disp("No Data sampled in xtDataCell"); 
                 return
             end
-            N_USE_TRIALS = length(useTrials); 
-            timedat = cell(1, N_USE_TRIALS); 
-            for tri = 1:N_USE_TRIALS
-                tr = useTrials(tri); 
-                timedat{tri} = obj.data{1,tr}(1).times; 
-            end
-            obj = subsample@dataCellSuperClass(obj, useTrials, useChannels); 
-            obj.channelAmpMax = obj.channelAmpMax(useChannels, useTrials); 
-            obj.channelAmpMin = obj.channelAmpMin(useChannels, useTrials); 
-            % Fix call for missing times; 
             
-            % Subsampling; 
-            yarr = obj.weightMatrix(useChannels,:); 
-            obj.weightMatrix = yarr(:,useChannels); % square subsample
-            %
-            % Ensure we contain times; 
-            for tri = 1:N_USE_TRIALS
-                obj.data{1,tri}(1).times = timedat{tri}; 
-            end
-        end
+            obj.data.subsample(useTrials, useChannels); 
+            obj.linearTransform.subsample(useChannels); 
 
-        function [obj] = combine(obj, dcList) %varargin)
+        end
+        %-----------------------------------------%
+        function [obj] = hcat(obj, dcList) 
+             arguments
+                obj
+                dcList % i.e. a {bracketed cell}
+            end
+            if ismember(class(dcList), 'xtDataCell')
+                dcList = {dcList}; 
+            end
+             for c = 1:length(dcList)
+                dc = dcList{c}; 
+                obj.data.hcat(dc.data); 
+             end
+        end
+        %-----------------------------------------%
+        function [obj] = vcat(obj, dcList) %varargin)
             arguments
                 obj
-                dcList % i.e. a [bracked] list 
+                dcList % i.e. a {bracketed cell}
             end
-
-            % Pump to static; 
-            xtdcCells = cell(1, length(dcList)+1); 
-            xtdcCells{1} = obj; 
+            if ismember(class(dcList), 'xtDataCell')
+                dcList = {dcList}; 
+            end
             for c = 1:length(dcList)
-                xtdcCells{c+1} = dcList(c); 
+                dc = dcList{c}; 
+                obj.data.vcat(dc.data); 
             end
-
-            out = xtDataCell.combineXtDataCells(xtdcCells);
-            
-            names = fieldnames(out); 
-            names = setdiff(names, 'dataSource'); %exclusion; 
-            obj.copyProperties(out, names);  % force override for some reason
         end
 
         % __ Extract data from 'data' using indexed positions. 
@@ -530,48 +343,17 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 vars.useTrials  = 1:obj.nTrials; %[]; 
                 vars.dataField {mustBeMember(vars.dataField, {'envelope', 'raw', 'offset', 'stateSignal', 'times'})} = obj.dataField; 
             end
-            % __ Pre-parse
-            if ~iscell(indices)
-                % Evaluate time points across ALL trials?? 
-                indices = repelem({indices}, 1, length(vars.useTrials));  
-            end
-            if isempty(vars.useChannels)
-                vars.useChannels = 1:obj.nChannels; 
-            end
-            if isempty(indices)
-                %// pass to 'getTensor' instead
-                values = obj.getTensor(vars.useChannels, vars.useTrials); 
-                return
-            end
-            %____________
-            % {1 x N} indices can refer to either TRIAL indices, or CHANNEL indices...
-            % we will need to refer between the two.
-            
-            N_USE_TRIALS    = length(vars.useTrials); 
-            N_USE_XT_CH     = length(vars.useChannels);
-            
-            % Ideally, we want to get the output as a {N_CHANNELS x N_TRIALS} cell of
-            % lookup values 
-            
-            values = cell(N_USE_XT_CH, N_USE_TRIALS);
-            for tri = 1:N_USE_TRIALS
-                tr = vars.useTrials(tri); 
-                if isempty(indices{tri})
-                    continue
-                end
-                for chi = 1:N_USE_XT_CH
-                    ch = vars.useChannels(chi); 
-                    % __ Iterative Lookup
-                    values{chi,tri} = obj.data{1,tr}(ch).(vars.dataField)(indices{tri}); 
-                    if (size(indices{tri},1) >1) && (size(values{chi,tri},1) == 1)
-                        % deal with transposed columns
-                        values{chi,tri} = values{chi,tri}'; 
-                    end
-                end
-            end
+            %--> Pass out; This may be redundant
+            values = obj.data.getValuesAtIndices(indices, ...
+                'useChannels', vars.useChannels, 'useTrials', vars.useTrials, ...
+                'dataField', vars.dataField); 
            
         end
         
+        % NOTE: This used to be called 'merge'
+        % --> We're calling it 'hcat' as its a bit more descriptive of
+        % what's going on. 
+        %{
         function obj = merge(obj, xtdc, vars)
             arguments
                 obj 
@@ -587,8 +369,6 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 xtdc.resample(obj.fs); 
                 1;
             end
-            
-           
             
             for tr = 1:obj.nTrials
                 if ~(obj.trTimeLen(tr) == xtdc.trTimeLen(tr))
@@ -618,7 +398,7 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
             obj.sensor = [obj.sensor; xtdc.sensor]; 
             
         end
-                
+         %}       
 
         %% __ Write xtdata to a CSV file
         % __>> Allow for a tidy data format. 
@@ -634,154 +414,14 @@ classdef xtDataCell < handle & matlab.mixin.Copyable & dataCellSuperClass & data
                 useTrials   double = 1:obj.nTrials; 
                 useChannels double = 1:obj.nChannels;  
                 OFFSET      double = [];  
-                vars.datafield char = obj.dataField; 
+                vars.datafield char = obj.data.dataField; 
                 vars.trialTicks {mustBeNumericOrLogical} = 0; 
             end
-            if ~obj.sampledData 
-                disp("No Data sampled in xtDataCell"); 
-                return
-            end
-            DATAFIELD = vars.datafield; 
-            N_PLOT_TRIALS = length(useTrials); 
-            N_PLOT_ROWS = length(useChannels); 
-            if ~isfield(obj.data{1,useTrials(1)}, DATAFIELD)
-                disp(strcat(DATAFIELD, " is not a valid fieldname.")); 
-            end
             
-            if N_PLOT_TRIALS > 1
-                dataCellArr = cellstructhcat(obj.data(1,useTrials), DATAFIELD); 
-            else
-                dataCellArr = {obj.data{1,useTrials}(:).(DATAFIELD)}'; 
-            end
-
-            dataArr = cellvcat(dataCellArr(useChannels,:)); 
-            xtDataCell.plot_with_offset(dataArr, OFFSET); 
-            %
-            if ~isempty(OFFSET)
-                offset = OFFSET; 
-            else
-                offset = 0.5*max( abs(diff(dataArr,1)), [], 'all'); 
-            end
-            %__ Probably useful for a parser here
-            if vars.trialTicks
-                trPopNum = obj.trTimeLen(useTrials); 
-                xMin = min( -(N_PLOT_ROWS-1)*offset+dataArr(N_PLOT_ROWS,:)); 
-                xMax = max(dataArr(1,:)); 
-                for tr = 1:N_PLOT_TRIALS
-                    t0 = round(sum(trPopNum(1:tr))*obj.fs); 
-                    line([t0,t0], [xMin, xMax], 'lineStyle', '--', 'color', 'k'); 
-                    text(t0-trPopNum(tr)*obj.fs, xMin, strcat("Trial #", num2str(useTrials(tr)) )); 
-                end            
-            end
-            %___ 
-            xticklabels(xticks/obj.fs); 
-            xlabel("Time (S)");      
-            if N_PLOT_ROWS > 1
-                nameDist = -offset*(N_PLOT_ROWS-1):offset:0; 
-                yticks(nameDist); 
-                yticklabels(flip(obj.sensor(useChannels))); 
-            end
-        end
-
-        function biplot(obj, useComps) % overload
-            arguments
-                obj
-                useComps = 1:3; 
-            end
-            if length(useComps) > obj.nChannels 
-                useComps = intersect(useComps, 1:obj.nChannels); 
-            end
-            if length(useComps) > 3
-                disp("Warning, only the first three component dimensions are displayed."); 
-                useComps = useComps(1:3); 
-            end
-            N_COMPS = length(useComps); 
-            figure; 
-            biplot(obj.weightMatrix(useComps,:)'); %transpose due to our convention
-            title(strcat("Headings for components: ", num2str(useComps))); 
-            xlabel(strcat("Component ", num2str(useComps(1)))); 
-            if N_COMPS > 1
-                ylabel(strcat("Component ", num2str(useComps(2)))); 
-            end
-            if N_COMPS > 2
-                zlabel(strcat("Component " , num2str(useComps(3))));
-            end
-        end
-
-
-    end
-    methods (Static)
-        % __ Generally used plotter between channels w/ a common offset; 
-        function plot_with_offset(dataArr, OFFSET)
-            arguments
-                dataArr
-                OFFSET double = []; 
-            end
-            N_PLOT_ROWS = size(dataArr, 1); 
-
-            %// Estimate the ideal offset for co-plotting
-            if isempty(OFFSET)      
-                maxVal = max(max(abs(diff(dataArr,1)))); 
-                offset = 0.5*maxVal; 
-            else
-                offset = OFFSET; 
-            end
-
-            figure; 
-            
-            xMin = inf; 
-            xMax = -inf; 
-            for m = 1:N_PLOT_ROWS
-                xt = dataArr(m,:)-(m-1)*offset; 
-                xMax = max(xMax, min(max(xt), offset) ); %up to +1 offset; 
-                xMin = min(xMin, max(min(xt), -(m)*offset) );
-                if all(isnan(xt))
-                    %/ 'missing/nan' values
-                    plot(-(m-1)*offset*ones(size(xt)), 'LineStyle',':'); 
-                end
-                plot(xt); 
-                hold on; 
-            end
-            if m == 1
-                %__ single channels get full bandwidth
-                xMax = max(xt); 
-                xMin = min(xt); 
-            end
-            % __ Patch 6.8.24
-
-            yvect = -(N_PLOT_ROWS-1)*offset:offset:0; 
-            yticks(yvect); 
-
-            % __ 
-
-            %// Rewindow axes to center on data 
-            axis([-inf, inf,xMin, xMax]); 
-            ylabel(strcat("Channel Offset = ", num2str(offset))); 
-            title("Co-Plotted X(t) Data")
-        end
-        % ___ Implementation of the 'combine' function; 
-        % For sanity, we will pass in a {1, nDataCells} cell rather than
-        % maintain varargin; 
-        function [dcCombine] = combineXtDataCells(dataCellCell)
-            nDC = length(dataCellCell); 
-            for c = 1:nDC
-                if ~isa(dataCellCell{c}, 'xtDataCell')
-                    disp("Error: Unlike DataCells provided")
-                    dcCombine = []; 
-                    return
-                end
-            end
-            dcCombine = dataCell.manipulate.combineDataCells(dataCellCell); 
+            obj.data.plot(useTrials,useChannels, OFFSET, ...
+                'dataField', vars.datafield, 'trialTicks', vars.trialTicks);
         end
 
     end
-end
 
-%% Auxillary Functions
-% These are functions ONLY to be called within the validation of this
-% class, but are not accessible outside of this class
-function validateBounds(x, lowerBound, upperBound)
-    if any(x < lowerBound) || any(x > upperBound)
-        error('Each element must be between %d and %d.', lowerBound, upperBound);
-    end
 end
