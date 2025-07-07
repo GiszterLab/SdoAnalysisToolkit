@@ -1,4 +1,4 @@
-%% SDO Matrix
+%% SDO Matrix - V2 OOP
 % Data Class for dealing with the SDO matrices. For use with the SDO
 % Analysis Toolkit. 
 %
@@ -12,6 +12,12 @@
 % and optimization of the 'sdoMultiMat' class. Recommended to use the
 % 'sdoMultiMat' class
 
+% --> Batch properties class / handler
+%       --> background subtraction, algorithm, gpu, etc
+% --> SDO vs. Markov Switcher handler/class
+
+% --> I NEED a way to save a reduced form of the SDO, which is
+% class-resilent. {XML + CSV? }
 
 %_______________________________________
 % Copyright (C) 2023 Trevor S. Smith
@@ -31,11 +37,23 @@
 % along with this program.  If not, see <https://www.gnu.org/licenses/>.
 %__________________________________________
 
-classdef sdoMat < handle & matlab.mixin.Copyable & dataCellSuperClass & dataCell.dependencies.primaryData
-    
-    %inherited properties; 
-        % fs; 
+classdef sdoMat < handle & matlab.mixin.Copyable %& dataCellSuperClass & dataCell.dependencies.primaryData
+   
     properties (Access = public)
+        % >> In the rebuild, I think it makes most sense to rip fields as
+        % components of the imported data
+        
+        xtData          dataCell.primaryData; 
+        ppData          dataCell.primaryData;
+        %--------------------------------
+        px0Params       dataCell.intervalSampler; 
+        px1Params       dataCell.intervalSampler; 
+        % 
+        eventShuffle    dataCell.shuffler;
+        stateMapping    dataCell.stateMap;
+        
+        %{
+        %--------------------------------
         xtName          char = []; 
         ppName          char = [];
         xtChName        char = [];
@@ -72,9 +90,11 @@ classdef sdoMat < handle & matlab.mixin.Copyable & dataCellSuperClass & dataCell
         %
         stirpd          = zeros(20, 40); %N_STATES x [N_T0 + N_T1 points]
         % __ Transition matrices
+        %}
         transitionMat       = {}; 
         transitionMatType   (1,:) char {mustBeMember(transitionMatType,{'M','L'})} = 'L';
         markovType          (1,3) char {mustBeMember(markovType,{'px0','px1'})} = 'px0'; 
+        
     end
     properties (Access = protected)
         generatedTransitionMatrices = false; 
