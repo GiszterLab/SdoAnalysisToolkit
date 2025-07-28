@@ -1,13 +1,12 @@
-# SDO Analysis Toolkit (SAT) [V 1.1]
+# SDO Analysis Toolkit (SAT) [V 2.0]
 MATLAB Package for implementing Stochastic Dynamic Operator (SDO) methods for stochastic control and prediction, using time series and point process data. 
 When applied to neurophysiological data recordings, SDO methods improves upon the classical spike-triggered average when generating predictions of state near spike. 
 
-![SDO_Logo](https://github.com/GiszterLab/SdoAnalysisToolkit/blob/main/SAT_Logo.png)
-
+![image](./SAT_Logo2.png)
 
 __Prerequisites__: 
 
-- Class-Based Implementation requires MATLAB 2019a or newer (Recommended). 
+- V2.0 Requires MATLAB 2019a or newer. 
 
 __Toolboxes__: 
 - <em> Statistics and Machine Learning Toolbox </em>
