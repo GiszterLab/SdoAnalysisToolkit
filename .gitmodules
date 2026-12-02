@@ -1,0 +1,3 @@
+[submodule "sat-master/lib"]
+	path = sat-master/lib
+	url = https://github.com/TrevorShawnSmith/TS_Functions.git
